@@ -5,6 +5,9 @@ import { PageGrid } from "./page-grid";
 import { StageFrame } from "./stage-frame";
 import { CornerBrackets } from "./corner-brackets";
 import { HowItWorks } from "./how-it-works";
+import { PageHeading } from "./page-heading";
+import { PhotoView } from "./photo-view";
+import { ResultDetails } from "./result-details";
 import { Button } from "./button";
 import {
   CameraIcon,
@@ -16,8 +19,10 @@ import {
 } from "./icons";
 import { prepareImage, DecodeError, TooLargeError } from "@/lib/image";
 import { submitPhoto, DetectRequestError } from "@/lib/detect-client";
+import { parseDetections } from "@/lib/parse-detections";
+import { formatBytes } from "@/lib/format";
 import { useCamera } from "@/lib/use-camera";
-import { appConfig } from "@/config/app";
+import type { DetectionResult } from "@/types/detection";
 
 type PreparedPhoto = {
   blob: Blob;
@@ -32,13 +37,13 @@ type State =
   | { status: "ready"; photo: PreparedPhoto }
   | { status: "submitting"; photo: PreparedPhoto }
   | { status: "failed"; photo: PreparedPhoto; message: string }
-  | { status: "done"; photo: PreparedPhoto; result: unknown };
+  | { status: "done"; photo: PreparedPhoto; result: DetectionResult };
 
 type Action =
   | { type: "OPEN_CAMERA" }
   | { type: "PHOTO_READY"; photo: PreparedPhoto }
   | { type: "SUBMIT" }
-  | { type: "SUCCESS"; result: unknown }
+  | { type: "SUCCESS"; result: DetectionResult }
   | { type: "FAIL"; message: string }
   | { type: "RESET" }
   | { type: "CANCEL_SUBMIT" };
@@ -66,11 +71,6 @@ function reducer(state: State, action: Action): State {
     default:
       return state;
   }
-}
-
-function formatSize(bytes: number): string {
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function ThirdsLines({ tone }: { tone: "idle" | "camera" }) {
@@ -265,8 +265,13 @@ export function Workspace() {
     const controller = new AbortController();
     abortRef.current = controller;
     try {
-      const result = await submitPhoto(activePhoto.blob, controller.signal);
+      const raw = await submitPhoto(activePhoto.blob, controller.signal);
       if (controller.signal.aborted) return;
+      const result = parseDetections(
+        raw,
+        activePhoto.width,
+        activePhoto.height
+      );
       dispatch({ type: "SUCCESS", result });
     } catch (err) {
       if (controller.signal.aborted) return;
@@ -353,10 +358,8 @@ export function Workspace() {
     state.status === "camera" ||
     state.status === "ready";
 
-  const hasStatus =
-    Boolean(alertMessage) ||
-    state.status === "submitting" ||
-    state.status === "done";
+  const hasPreResultStatus =
+    Boolean(alertMessage) || state.status === "submitting";
 
   const stageContent = (
     <div
@@ -407,38 +410,44 @@ export function Workspace() {
 
       {photo && (
         <>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img
-            src={photo.url}
-            alt="Selected photo"
-            className={[
-              "absolute inset-0 w-full h-full object-contain",
-              state.status === "submitting" ? "opacity-70" : "",
-            ].join(" ")}
+          <PhotoView
+            url={photo.url}
+            width={photo.width}
+            height={photo.height}
+            dimmed={state.status === "submitting"}
+            scanning={state.status === "submitting"}
+            detections={
+              state.status === "done" ? state.result.detections : undefined
+            }
+            caption={
+              isDragOver
+                ? "Release to load"
+                : state.status === "submitting"
+                  ? "Analysing"
+                  : `${photo.width} × ${photo.height}, ${formatBytes(photo.blob.size)}`
+            }
           />
-          {state.status === "submitting" && (
-            <div
-              className="absolute inset-x-0 h-[2px] bg-sun motion-reduce:hidden"
-              style={{ animation: "sweep 1.6s linear infinite" }}
-            />
-          )}
           {isDragOver && <CornerBrackets tone="brand" />}
-          <span className="absolute left-4 bottom-4 bg-navy text-white rounded-[8px] py-[6px] px-[10px] text-[13px] font-semibold leading-tight">
-            {isDragOver
-              ? "Release to load"
-              : state.status === "submitting"
-                ? "Analysing"
-                : `${photo.width} × ${photo.height}, ${formatSize(photo.blob.size)}`}
-          </span>
         </>
       )}
     </div>
   );
 
   const sideContent =
-    hasStatus || showHowItWorks ? (
+    state.status === "done" ? (
+      <div className="mt-[20px] mx-[20px] mb-[24px] sm:mx-[32px] lg:m-0">
+        <ResultDetails
+          result={state.result}
+          photo={{
+            width: state.photo.width,
+            height: state.photo.height,
+            size: state.photo.blob.size,
+          }}
+        />
+      </div>
+    ) : hasPreResultStatus || showHowItWorks ? (
       <>
-        {hasStatus && (
+        {hasPreResultStatus && (
           <div className="mt-3 mx-5 sm:mx-8 lg:m-0">
             {alertMessage && (
               <div
@@ -460,21 +469,15 @@ export function Workspace() {
                 )}
               </div>
             )}
-
-            {/* Replaced when the result view is built. */}
-            {state.status === "done" && (
-              <div>
-                <p className="text-[14px] font-bold text-white">Raw response</p>
-                <pre className="mt-2 bg-black/[0.22] p-[14px] rounded-[12px] font-[ui-monospace,SFMono-Regular,Menlo,Consolas,monospace] text-[12px] leading-[1.5] text-white max-h-[160px] lg:max-h-[320px] overflow-auto">
-                  {JSON.stringify(state.result, null, 2)}
-                </pre>
-              </div>
-            )}
           </div>
         )}
 
         {showHowItWorks && (
-          <div className={hasStatus ? "hidden lg:block lg:mt-6" : "hidden lg:block"}>
+          <div
+            className={
+              hasPreResultStatus ? "hidden lg:block lg:mt-6" : "hidden lg:block"
+            }
+          >
             <HowItWorks />
           </div>
         )}
@@ -589,17 +592,18 @@ export function Workspace() {
       />
 
       <PageGrid
+        done={state.status === "done"}
         heading={
-          <>
-            <h1 className="font-display text-[38px] leading-[0.98] sm:text-[56px] sm:leading-[0.96] lg:text-[72px] lg:leading-[0.96] font-bold tracking-[-0.035em] text-balance text-white m-0 sm:mb-[24px]">
-              {appConfig.tagline}
-            </h1>
-            <p className="hidden sm:block text-[18px] leading-[1.55] text-mist max-w-[460px] lg:max-w-[400px]">
-              {appConfig.description}
-            </p>
-          </>
+          <PageHeading
+            status={state.status}
+            result={state.status === "done" ? state.result : null}
+          />
         }
-        stage={<StageFrame dragOver={isDragOver}>{stageContent}</StageFrame>}
+        stage={
+          <StageFrame dragOver={isDragOver} done={state.status === "done"}>
+            {stageContent}
+          </StageFrame>
+        }
         side={sideContent}
         actions={actionsContent}
       />
