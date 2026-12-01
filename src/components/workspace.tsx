@@ -13,7 +13,6 @@ import {
   CameraIcon,
   PlusIcon,
   RefreshIcon,
-  ScanIcon,
   ShutterIcon,
   UploadIcon,
 } from "./icons";
@@ -34,38 +33,33 @@ type PreparedPhoto = {
 type State =
   | { status: "idle" }
   | { status: "camera" }
-  | { status: "ready"; photo: PreparedPhoto }
+  | { status: "preparing" }
   | { status: "submitting"; photo: PreparedPhoto }
   | { status: "failed"; photo: PreparedPhoto; message: string }
   | { status: "done"; photo: PreparedPhoto; result: DetectionResult };
 
 type Action =
   | { type: "OPEN_CAMERA" }
-  | { type: "PHOTO_READY"; photo: PreparedPhoto }
-  | { type: "SUBMIT" }
+  | { type: "START_PREPARING" }
+  | { type: "SUBMIT"; photo: PreparedPhoto }
   | { type: "SUCCESS"; result: DetectionResult }
   | { type: "FAIL"; message: string }
-  | { type: "RESET" }
-  | { type: "CANCEL_SUBMIT" };
+  | { type: "RESET" };
 
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case "OPEN_CAMERA":
       return { status: "camera" };
-    case "PHOTO_READY":
-      return { status: "ready", photo: action.photo };
+    case "START_PREPARING":
+      return { status: "preparing" };
     case "SUBMIT":
-      if (state.status !== "ready" && state.status !== "failed") return state;
-      return { status: "submitting", photo: state.photo };
+      return { status: "submitting", photo: action.photo };
     case "SUCCESS":
       if (state.status !== "submitting") return state;
       return { status: "done", photo: state.photo, result: action.result };
     case "FAIL":
       if (state.status !== "submitting") return state;
       return { status: "failed", photo: state.photo, message: action.message };
-    case "CANCEL_SUBMIT":
-      if (state.status !== "submitting") return state;
-      return { status: "ready", photo: state.photo };
     case "RESET":
       return { status: "idle" };
     default:
@@ -136,6 +130,8 @@ export function Workspace() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const requestCounterRef = useRef(0);
+  const preparingRef = useRef(false);
   const currentPhotoUrl = useRef<string | null>(null);
   const dragCounter = useRef(0);
 
@@ -149,7 +145,6 @@ export function Workspace() {
   } = useCamera();
 
   const photo =
-    state.status === "ready" ||
     state.status === "submitting" ||
     state.status === "failed" ||
     state.status === "done"
@@ -168,6 +163,7 @@ export function Workspace() {
 
   useEffect(() => {
     return () => {
+      requestCounterRef.current += 1;
       abortRef.current?.abort();
       if (currentPhotoUrl.current) {
         URL.revokeObjectURL(currentPhotoUrl.current);
@@ -182,40 +178,108 @@ export function Workspace() {
     return () => clearTimeout(id);
   }, [state.status]);
 
-  const handleFileChosen = useCallback(async (file: File) => {
+  const startDetection = useCallback(async (activePhoto: PreparedPhoto) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const requestId = ++requestCounterRef.current;
+
     setLocalError(null);
-    if (!file.type.startsWith("image/")) {
-      setLocalError("That isn't an image file.");
-      return;
-    }
+    setSlowSubmit(false);
+    dispatch({ type: "SUBMIT", photo: activePhoto });
+
     try {
-      const prepared = await prepareImage(file);
-      dispatch({ type: "PHOTO_READY", photo: prepared });
+      const raw = await submitPhoto(activePhoto.blob, controller.signal);
+      if (requestCounterRef.current !== requestId) return;
+      const result = parseDetections(
+        raw,
+        activePhoto.width,
+        activePhoto.height
+      );
+      if (requestCounterRef.current !== requestId) return;
+      dispatch({ type: "SUCCESS", result });
     } catch (err) {
-      if (err instanceof DecodeError) {
-        setLocalError("This image can't be read. Try a JPEG or PNG.");
-      } else if (err instanceof TooLargeError) {
-        setLocalError(
-          "That photo is too large, even after shrinking it. Try another one."
-        );
+      if (requestCounterRef.current !== requestId) return;
+      if (controller.signal.aborted) return;
+      if (err instanceof Error && err.name === "AbortError") return;
+      const message =
+        err instanceof DetectRequestError
+          ? err.message
+          : "Something went wrong on the model's side. Try again.";
+      dispatch({ type: "FAIL", message });
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
       }
     }
   }, []);
 
+  const prepareAndDetect = useCallback(
+    async (input: Blob) => {
+      preparingRef.current = true;
+      dispatch({ type: "START_PREPARING" });
+      const prepId = ++requestCounterRef.current;
+
+      let prepared: PreparedPhoto;
+      try {
+        prepared = await prepareImage(input);
+      } catch (err) {
+        preparingRef.current = false;
+        if (requestCounterRef.current !== prepId) return;
+        if (err instanceof DecodeError) {
+          setLocalError("This image can't be read. Try a JPEG or PNG.");
+        } else if (err instanceof TooLargeError) {
+          setLocalError(
+            "That photo is too large, even after shrinking it. Try another one."
+          );
+        }
+        dispatch({ type: "RESET" });
+        return;
+      }
+
+      preparingRef.current = false;
+      if (requestCounterRef.current !== prepId) {
+        URL.revokeObjectURL(prepared.url);
+        return;
+      }
+      await startDetection(prepared);
+    },
+    [startDetection]
+  );
+
+  const isBusy =
+    state.status === "preparing" || state.status === "submitting";
+
+  const handleFileChosen = useCallback(
+    async (file: File) => {
+      if (preparingRef.current || isBusy) return;
+      setLocalError(null);
+      if (!file.type.startsWith("image/")) {
+        setLocalError("That isn't an image file.");
+        return;
+      }
+      await prepareAndDetect(file);
+    },
+    [isBusy, prepareAndDetect]
+  );
+
   const openUpload = useCallback(() => {
+    if (preparingRef.current || isBusy) return;
     fileInputRef.current?.click();
-  }, []);
+  }, [isBusy]);
 
   const handleFileInput = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       e.target.value = "";
+      if (preparingRef.current || isBusy) return;
       if (file) await handleFileChosen(file);
     },
-    [handleFileChosen]
+    [isBusy, handleFileChosen]
   );
 
   const handleOpenCamera = useCallback(async () => {
+    if (preparingRef.current || isBusy) return;
     setLocalError(null);
     if (!supportsLiveCamera) {
       cameraInputRef.current?.click();
@@ -227,77 +291,40 @@ export function Workspace() {
       setLocalError(message);
       dispatch({ type: "RESET" });
     }
-  }, [supportsLiveCamera, startCamera]);
+  }, [isBusy, supportsLiveCamera, startCamera]);
 
   const handleCapture = useCallback(async () => {
+    if (preparingRef.current || isBusy) return;
     const blob = await capture();
     if (!blob) {
       setLocalError("The camera couldn't be started.");
       dispatch({ type: "RESET" });
       return;
     }
-    try {
-      const prepared = await prepareImage(blob);
-      dispatch({ type: "PHOTO_READY", photo: prepared });
-    } catch (err) {
-      if (err instanceof DecodeError) {
-        setLocalError("This image can't be read. Try a JPEG or PNG.");
-      } else if (err instanceof TooLargeError) {
-        setLocalError(
-          "That photo is too large, even after shrinking it. Try another one."
-        );
-      }
-      dispatch({ type: "RESET" });
-    }
-  }, [capture]);
+    await prepareAndDetect(blob);
+  }, [isBusy, capture, prepareAndDetect]);
 
   const handleCancelCamera = useCallback(() => {
     stop();
     dispatch({ type: "RESET" });
   }, [stop]);
 
-  const handleSubmit = useCallback(async () => {
-    if (state.status !== "ready" && state.status !== "failed") return;
-    const { photo: activePhoto } = state;
-    setLocalError(null);
-    setSlowSubmit(false);
-    dispatch({ type: "SUBMIT" });
-    const controller = new AbortController();
-    abortRef.current = controller;
-    try {
-      const raw = await submitPhoto(activePhoto.blob, controller.signal);
-      if (controller.signal.aborted) return;
-      const result = parseDetections(
-        raw,
-        activePhoto.width,
-        activePhoto.height
-      );
-      dispatch({ type: "SUCCESS", result });
-    } catch (err) {
-      if (controller.signal.aborted) return;
-      if (err instanceof Error && err.name === "AbortError") return;
-      const message =
-        err instanceof DetectRequestError
-          ? err.message
-          : "Something went wrong on the model's side. Try again.";
-      dispatch({ type: "FAIL", message });
-    }
-  }, [state]);
-
-  const handleCancelSubmit = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
-    setSlowSubmit(false);
-    dispatch({ type: "CANCEL_SUBMIT" });
-  }, []);
+  const handleRetry = useCallback(() => {
+    if (state.status !== "failed") return;
+    void startDetection(state.photo);
+  }, [state, startDetection]);
 
   const handleReset = useCallback(() => {
+    requestCounterRef.current += 1;
+    preparingRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
     setLocalError(null);
     setSlowSubmit(false);
     dispatch({ type: "RESET" });
   }, []);
 
-  const canDrop = state.status !== "camera" && state.status !== "submitting";
+  const canDrop = state.status !== "camera" && !isBusy;
 
   const handleDragEnter = useCallback(
     (e: React.DragEvent) => {
@@ -329,7 +356,7 @@ export function Workspace() {
 
   const handleDrop = useCallback(
     async (e: React.DragEvent) => {
-      if (!canDrop) return;
+      if (!canDrop || preparingRef.current) return;
       e.preventDefault();
       dragCounter.current = 0;
       setIsDragOver(false);
@@ -343,8 +370,8 @@ export function Workspace() {
   const alertMessage = state.status === "failed" ? state.message : localError;
 
   const announcement =
-    state.status === "ready"
-      ? "Photo ready"
+    state.status === "preparing"
+      ? "Preparing photo"
       : state.status === "submitting"
         ? "Analysing"
         : state.status === "failed"
@@ -356,10 +383,13 @@ export function Workspace() {
   const showHowItWorks =
     state.status === "idle" ||
     state.status === "camera" ||
-    state.status === "ready";
+    state.status === "preparing";
 
   const hasPreResultStatus =
     Boolean(alertMessage) || state.status === "submitting";
+
+  const showIdleStage =
+    state.status === "idle" || state.status === "preparing";
 
   const stageContent = (
     <div
@@ -369,7 +399,7 @@ export function Workspace() {
       onDragOver={handleDragOver}
       onDrop={handleDrop}
     >
-      {state.status === "idle" && (
+      {showIdleStage && (
         <>
           <ThirdsLines tone="idle" />
           <Reticle />
@@ -387,7 +417,8 @@ export function Workspace() {
               {isDragOver ? "Release to load" : "No photo yet."}
             </h2>
             <p className="mt-[10px] text-[14px] leading-[1.45] max-w-[260px] sm:text-[16px] sm:leading-[1.5] sm:max-w-[380px] text-dusk">
-              Take a photo or choose one from your device to begin.
+              Take a photo or choose one from your device. It is checked as soon
+              as it loads.
             </p>
           </div>
         </>
@@ -486,12 +517,13 @@ export function Workspace() {
 
   const actionsContent = (
     <>
-      {state.status === "idle" && (
+      {(state.status === "idle" || state.status === "preparing") && (
         <>
           <Button
             variant="primary"
             icon={<CameraIcon />}
             onClick={handleOpenCamera}
+            disabled={state.status === "preparing"}
           >
             Open camera
           </Button>
@@ -499,6 +531,7 @@ export function Workspace() {
             variant="secondary"
             icon={<UploadIcon />}
             onClick={openUpload}
+            disabled={state.status === "preparing"}
           >
             Upload photo
           </Button>
@@ -519,33 +552,19 @@ export function Workspace() {
           </Button>
         </>
       )}
-      {state.status === "ready" && (
-        <>
-          <Button variant="primary" icon={<ScanIcon />} onClick={handleSubmit}>
-            Analyse photo
-          </Button>
-          <Button
-            variant="secondary"
-            icon={<UploadIcon />}
-            onClick={handleReset}
-          >
-            Choose another
-          </Button>
-        </>
-      )}
       {state.status === "submitting" && (
         <>
           <Button variant="primary" loading>
             Analysing
           </Button>
-          <Button variant="secondary" onClick={handleCancelSubmit}>
+          <Button variant="secondary" onClick={handleReset}>
             Cancel
           </Button>
         </>
       )}
       {state.status === "failed" && (
         <>
-          <Button variant="primary" icon={<RefreshIcon />} onClick={handleSubmit}>
+          <Button variant="primary" icon={<RefreshIcon />} onClick={handleRetry}>
             Try again
           </Button>
           <Button

@@ -6,8 +6,8 @@ const STEPS = [
   },
   {
     number: "2",
-    title: "Send it to the model",
-    description: "The model reads the photo and looks for faces.",
+    title: "Detection starts at once",
+    description: "The model reads the photo and looks for faces as soon as it loads.",
   },
   {
     number: "3",

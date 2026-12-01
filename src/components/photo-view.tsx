@@ -28,7 +28,7 @@ export function PhotoView({
       style={{ containerType: "size" }}
     >
       <div
-        className="relative"
+        className="relative isolate"
         style={{
           width: `min(100cqw, calc(100cqh * ${width} / ${height}))`,
           height: `min(100cqh, calc(100cqw * ${height} / ${width}))`,

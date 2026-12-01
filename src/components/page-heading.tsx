@@ -3,7 +3,7 @@ import { formatWholePercent } from "@/lib/format";
 import type { DetectionResult } from "@/types/detection";
 
 type PageHeadingProps = {
-  status: "idle" | "camera" | "ready" | "submitting" | "failed" | "done";
+  status: "idle" | "camera" | "preparing" | "submitting" | "failed" | "done";
   result?: DetectionResult | null;
 };
 
