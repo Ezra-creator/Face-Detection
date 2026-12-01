@@ -8,13 +8,27 @@ export default function nextConfig(phase: string): NextConfig {
     cacheComponents: true,
     partialPrefetching: true,
     agentRules: false,
-    ...(isDev
-      ? {
-          // Turbopack dev chunk filenames do not change on edit; bust and disable
-          // caching in development so browsers with cache enabled never mix chunks.
-          deploymentId: String(Date.now()),
-          async headers() {
-            return [
+    async headers() {
+      return [
+        {
+          source: "/sw.js",
+          headers: [
+            {
+              key: "Content-Type",
+              value: "application/javascript; charset=utf-8",
+            },
+            {
+              key: "Cache-Control",
+              value: "no-cache, no-store, must-revalidate",
+            },
+            {
+              key: "Content-Security-Policy",
+              value: "default-src 'self'; script-src 'self'",
+            },
+          ],
+        },
+        ...(isDev
+          ? [
               {
                 source: "/_next/static/:path*",
                 headers: [
@@ -24,8 +38,15 @@ export default function nextConfig(phase: string): NextConfig {
                   },
                 ],
               },
-            ];
-          },
+            ]
+          : []),
+      ];
+    },
+    ...(isDev
+      ? {
+          // Turbopack dev chunk filenames do not change on edit; bust and disable
+          // caching in development so browsers with cache enabled never mix chunks.
+          deploymentId: String(Date.now()),
         }
       : {}),
     turbopack: {

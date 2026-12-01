@@ -36,3 +36,10 @@ Optional; defaults to 0.25 if not set or invalid.
 
 The project deploys to Vercel. Set the three environment variables in the
 Vercel project settings. No other configuration is needed.
+
+## Installing as an app
+
+Facecheck works as an installable Progressive Web App: use the **Install app**
+button in the header or your browser's install option (on iPhone or iPad, tap
+Share then **Add to Home Screen**). The service worker is only registered in a
+production build (`npm run build && npm start`), not during development.

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Manrope } from "next/font/google";
+import { ServiceWorkerRegister } from "@/components/service-worker-register";
 import { appConfig } from "@/config/app";
 import "./globals.css";
 
@@ -21,6 +22,19 @@ const manrope = Manrope({
 export const metadata: Metadata = {
   title: appConfig.name,
   description: appConfig.description,
+  applicationName: appConfig.name,
+  appleWebApp: {
+    capable: true,
+    title: appConfig.name,
+    statusBarStyle: "black-translucent",
+  },
+  formatDetection: {
+    telephone: false,
+  },
+  icons: {
+    icon: [{ url: "/pwa-icon/192", sizes: "192x192", type: "image/png" }],
+    apple: [{ url: "/pwa-icon/apple", sizes: "180x180", type: "image/png" }],
+  },
 };
 
 export const viewport: Viewport = {
@@ -37,7 +51,10 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en" className={`${bricolage.variable} ${manrope.variable}`}>
-      <body className="font-sans antialiased">{children}</body>
+      <body className="font-sans antialiased">
+        <ServiceWorkerRegister />
+        {children}
+      </body>
     </html>
   );
 }
